@@ -209,6 +209,44 @@ function mmDashboardRollout(opts) {
 }
  
 /**
+ * Folder new tech cards go in: the folder most existing cards live in
+ * ("Hive – Technician Personal Sheets"), so the sync trigger's account can open
+ * them. Falls back to the template's folder. Cached in script property
+ * MM_HIVE_CARD_FOLDER_ID; delete that property to re-detect.
+ */
+function mmHiveCardFolder_(dir, template) {
+  const props = PropertiesService.getScriptProperties();
+  const cached = props.getProperty('MM_HIVE_CARD_FOLDER_ID');
+  if (cached) {
+    try { return DriveApp.getFolderById(cached); } catch (e) { props.deleteProperty('MM_HIVE_CARD_FOLDER_ID'); }
+  }
+  const rootId = DriveApp.getRootFolder().getId();
+  const counts = {};
+  let checked = 0;
+  Object.keys(dir.byKey).some(k => {
+    const id = dir.byKey[k].sheetId;
+    if (!id) return false;
+    try {
+      const it = DriveApp.getFileById(id).getParents();
+      if (it.hasNext()) {
+        const f = it.next();
+        if (f.getId() !== rootId) {
+          const c = counts[f.getId()] || (counts[f.getId()] = { folder: f, n: 0 });
+          c.n++;
+        }
+      }
+    } catch (e) { /* card not reachable: skip */ }
+    return ++checked >= 12;
+  });
+  const best = Object.keys(counts).map(id => counts[id]).sort((a, b) => b.n - a.n)[0];
+  if (best && best.n >= 2) {
+    props.setProperty('MM_HIVE_CARD_FOLDER_ID', best.folder.getId());
+    return best.folder;
+  }
+  return template.getParents().hasNext() ? template.getParents().next() : DriveApp.getRootFolder();
+}
+
+/**
  * Creates a Hive dashboard for a Directory technician who has none, from the
  * template, then fills it with their sessions. Registers URL and ID in the Directory.
  */
@@ -221,7 +259,7 @@ function mmHiveCreateDashboard(username) {
   if (mmIsTest()) throw new Error('Creating real technician dashboards is disabled in TEST.');
  
   const template = DriveApp.getFileById(mmEnv().hiveTemplateId);
-  const folder = template.getParents().hasNext() ? template.getParents().next() : DriveApp.getRootFolder();
+  const folder = mmHiveCardFolder_(dir, template);
   const copy = template.makeCopy('Hive Performance - ' + (t.name || t.username), folder);
   const ss = SpreadsheetApp.openById(copy.getId());
  
