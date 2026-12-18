@@ -1,0 +1,602 @@
+<script>
+/*
+ * MM_App.html — the Management Master web page: routes, pages and charts.
+ * Server calls: mmWebInit, mmWebReport (MM_Web.gs), mmWebTraining, mmWebTrainingAll (MM_Training.gs).
+ * Revenue fields only arrive for managers (the server strips them for everyone else), so the
+ * page simply shows a dollar column when the data has one.
+ */
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var page = $('page');
+
+  /* Any error shows on the page (instead of a blank or stuck screen), so it can be screenshotted. */
+  function showError(where, e) {
+    var msg = (e && (e.message || e.toString())) || String(e);
+    page.innerHTML = '<div class="page"><div class="ph"><div><h1>Something went wrong</h1><p>Send a screenshot of this box.</p></div></div>' +
+      '<div class="notes"><b>' + String(where).replace(/</g, '&lt;') + '</b><br>' + msg.replace(/</g, '&lt;') +
+      (e && e.stack ? '<pre style="white-space:pre-wrap;font-size:11px;opacity:.8">' + String(e.stack).replace(/</g, '&lt;') + '</pre>' : '') + '</div></div>';
+  }
+  window.addEventListener('error', function (ev) { showError('Page error', ev.error || ev.message); });
+  window.addEventListener('unhandledrejection', function (ev) { showError('Page error', ev.reason); });
+  /* "Loading…" counts the seconds, so a slow load looks slow and not broken. */
+  var ticker = null;
+  function loading(text) {
+    clearInterval(ticker);
+    var t0 = Date.now();
+    page.innerHTML = '<div class="loading">' + text + ' <span id="secs"></span></div>';
+    ticker = setInterval(function () {
+      var el = $('secs'); if (!el) { clearInterval(ticker); return; }
+      var s = Math.round((Date.now() - t0) / 1000);
+      el.textContent = s >= 3 ? '(' + s + ' s' + (s >= 15 ? ' · the first load after an import can take up to a minute' : '') + ')' : '';
+    }, 1000);
+  }
+  loading('Loading the Management Master…');
+
+  /* ---------- text & numbers ---------- */
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var F = {
+    n0: function (v) { return v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString(); },
+    n1: function (v) { return v == null || isNaN(v) ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }); },
+    n2: function (v) { return v == null || isNaN(v) ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
+    usd0: function (v) { return v == null || isNaN(v) ? '–' : '$' + Math.round(v).toLocaleString(); },
+    pct: function (v) { return v == null || isNaN(v) ? '–' : (v * 100).toFixed(1) + '%'; }
+  };
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso);
+    return isNaN(d) ? '—' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+  function fmtDateTime(iso) {
+    if (!iso) return '—';
+    if (/T00:00:00$/.test(iso)) return fmtDate(iso.slice(0, 10));
+    var d = new Date(iso);
+    return isNaN(d) ? '—' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  var plural = function (n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); };
+  var enc = encodeURIComponent;
+
+  /* ---------- names: the Master and the training sheet spell them a little differently ---------- */
+  function nameKey(n) {
+    var w = String(n || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[.,@*]/g, ' ').split(/\s+/)
+      .filter(function (x) { return x && !/^(jr|sr|ii|iii|iv)$/.test(x); });
+    return w.length > 1 ? w[0] + ' ' + w[w.length - 1] : (w[0] || '');
+  }
+  /** key -> name, but only for keys exactly one person has (never guesses between two people). */
+  function keyMap(names) {
+    var m = {}, dup = {};
+    names.forEach(function (n) { var k = nameKey(n); if (!k) return; if (m[k] && m[k] !== n) dup[k] = true; m[k] = n; });
+    Object.keys(dup).forEach(function (k) { delete m[k]; });
+    return m;
+  }
+
+  /* ---------- icons, pills, cards ---------- */
+  var ICON = {
+    back: '<path d="m15 18-6-6 6-6"/>', search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    refresh: '<path d="M21 12a9 9 0 0 1-15 6.7L3 16M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M3 21v-5h5"/>'
+  };
+  var icon = function (n, cls) { return '<svg class="' + (cls || 'ic') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[n] + '</svg>'; };
+  var STATUS_COLOR = { 'Yes': '#34d399', 'Working On It': '#eab308', 'Focused Training': '#8b5cf6', 'No': '#71717a', 'Not Set': '#3f3f46' };
+  var STATUS_CLASS = { 'Yes': 'p-yes', 'Working On It': 'p-work', 'Focused Training': 'p-focus', 'No': 'p-no', 'Not Set': 'p-unset' };
+  var STATUS_ORDER = ['Yes', 'Working On It', 'Focused Training', 'No', 'Not Set'];
+  var pill = function (s) { return '<span class="pill ' + (STATUS_CLASS[s] || 'p-unset') + '"><i></i>' + esc(s) + '</span>'; };
+  var legend = function () { return '<ul class="legend">' + STATUS_ORDER.map(function (s) { return '<li><span class="dot" style="background:' + STATUS_COLOR[s] + '"></span>' + s + '</li>'; }).join('') + '</ul>'; };
+  function stackBar(counts, total, thick) {
+    return '<div class="bar' + (thick ? ' thick' : '') + '">' + STATUS_ORDER.map(function (k) {
+      return counts[k] > 0 ? '<div title="' + esc(k) + ': ' + counts[k] + '" style="width:' + (counts[k] / total * 100) + '%;background:' + STATUS_COLOR[k] + '"></div>' : '';
+    }).join('') + '</div>';
+  }
+  function header(title, desc, actions) {
+    return '<div class="ph"><div><h1>' + esc(title) + '</h1>' + (desc ? '<p>' + desc + '</p>' : '') + '</div>' + (actions || '') + '</div>';
+  }
+  function card(o, body) {
+    var head = o.title || o.actions ? '<header><div>' + (o.title ? '<h2>' + esc(o.title) + '</h2>' : '') + (o.subtitle ? '<p>' + esc(o.subtitle) + '</p>' : '') + '</div>' + (o.actions || '') + '</header>' : '';
+    return '<section class="card ' + (o.cls || '') + '">' + head + '<div class="body">' + body + '</div></section>';
+  }
+  function stats(items, cls) {
+    return '<dl class="stats ' + (cls || '') + '">' + items.map(function (it) {
+      return '<div><dd>' + esc(it.value) + (it.small ? '<small>' + esc(it.small) + '</small>' : '') + '</dd><dt>' + esc(it.label) + '</dt>' + (it.hint ? '<span class="hint">' + it.hint + '</span>' : '') + '</div>';
+    }).join('') + '</dl>';
+  }
+  /** "Team avg 12.3" with an up/down arrow against the technician's value. */
+  function vsTeam(me, team, fmt, lowerIsBetter) {
+    if (team == null || isNaN(team)) return '';
+    var cls = 'flat', arrow = '';
+    if (me != null && team) {
+      var d = (me - team) / Math.abs(team);
+      if (Math.abs(d) >= 0.02) { var good = lowerIsBetter ? d < 0 : d > 0; cls = good ? 'up' : 'down'; arrow = d > 0 ? '▲ ' : '▼ '; }
+    }
+    return '<span class="delta ' + cls + '">' + arrow + 'Team avg ' + fmt(team) + '</span>';
+  }
+  var rankBadge = function (n) { return '<span class="rankno' + (n <= 3 ? ' g' + n : '') + '">' + n + '</span>'; };
+  var techLink = function (name, label) { return '<a class="name hov" href="#/tech/' + enc(name) + '">' + esc(label || name) + '</a>'; };
+
+  /* ---------- server calls (cached per page view; Refresh clears) ---------- */
+  var cache = {};
+  function call(fn, args) {
+    var key = fn + '|' + JSON.stringify(args);
+    if (cache[key]) return cache[key];
+    cache[key] = new Promise(function (ok, fail) {
+      var r = google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { delete cache[key]; fail(e); });
+      r[fn].apply(r, args);
+    });
+    return cache[key];
+  }
+  var fresh = false;   // true right after Refresh: training is read again, skipping the 2-minute cache
+  function saved(k, v) { try { if (v === undefined) return localStorage.getItem('mmweb.' + k); localStorage.setItem('mmweb.' + k, v); } catch (e) { return null; } }
+
+  var S = { init: null, period: saved('period') || 'This Month', from: saved('from') || '', to: saved('to') || '' };
+  function report(tech) { return call('mmWebReport', [tech, S.period, S.from, S.to]); }
+  function trainingAll() { return call('mmWebTrainingAll', [fresh]); }
+  function training(tech) { return call('mmWebTraining', [tech, fresh]); }
+
+  function periodPicker() {
+    var custom = S.period === 'Custom Range';
+    return '<div class="period">' +
+      '<label class="field">Reporting period<select class="input" data-period>' + S.init.periods.map(function (p) {
+        return '<option' + (p === S.period ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select></label>' +
+      (custom ? '<label class="field">From<input class="input" type="date" data-from value="' + esc(S.from) + '"></label>' +
+        '<label class="field">To<input class="input" type="date" data-to value="' + esc(S.to) + '"></label>' : '') + '</div>';
+  }
+  function periodText(p) {
+    if (!p) return '';
+    return esc(S.period) + ': ' + (p.start === p.end ? fmtDate(p.start) : fmtDate(p.start) + ' – ' + fmtDate(p.end));
+  }
+  var lockNote = function () { return S.init.viewer.manager ? '' : '<span class="lock">' + icon('lock') + 'Revenue is visible to managers only</span>'; };
+
+  /* ---------- router ---------- */
+  var ROUTES = { '': overview, technicians: technicians, leaderboard: leaderboard, tech: techPage, training: trainingPage, signoffs: signoffs, targets: targets };
+  var current = '';
+  function route() {
+    var h = location.hash.replace(/^#\/?/, '');
+    var parts = h.split('/'), name = parts[0] || '';
+    var fn = ROUTES[name] || overview;
+    current = name;
+    after = null;
+    Array.prototype.forEach.call(document.querySelectorAll('.nav a'), function (a) {
+      var r = a.getAttribute('data-route');
+      a.classList.toggle('on', r === (name || 'overview') || (name === 'tech' && r === 'technicians'));
+    });
+    $('side').classList.remove('open'); $('scrim').hidden = true;
+    loading('Loading…');
+    var token = {}; route.token = token;
+    Promise.resolve(fn(decodeURIComponent(parts.slice(1).join('/')))).then(function (html) {
+      if (route.token !== token) return;
+      clearInterval(ticker);
+      page.innerHTML = '<div class="page">' + html + '</div>';
+      $('updated').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (after) { var a = after; after = null; a(); }
+      fresh = false;
+    }).catch(function (e) {
+      if (route.token !== token) return;
+      showError('Loading this page', e);
+    });
+  }
+  var after = null;   // runs once the page HTML is in place (for search boxes and sort buttons)
+
+  /* ============================== pages ============================== */
+
+  /* ---------- Overview ---------- */
+  function overview() {
+    return Promise.all([report(''), trainingAll()]).then(function (res) {
+      var r = res[0], t = res[1];
+      var sum = function (k) { return r.ranking.reduce(function (a, x) { return a + (Number(x[k]) || 0); }, 0); };
+      var ses = sum('sessions'), kpi = sum('kpi'), inv = sum('invoiced');
+      var items = [
+        { label: 'Total sessions', value: F.n0(ses), hint: plural(r.techsActive, 'technician') + ' worked' },
+        { label: 'Total KPI', value: F.n1(kpi) },
+        { label: 'Avg KPI per session', value: F.n2(ses ? kpi / ses : null) },
+        { label: 'Invoiced sessions', value: F.n0(inv), hint: F.pct(ses ? inv / ses : null) + ' of sessions' }
+      ];
+      if (r.revenue) items.push({ label: 'Invoice list price', value: F.usd0(sum('price')), hint: 'Managers only' });
+      var top = r.ranking.slice(0, 10);
+      var topHtml = top.length ? '<div class="tablewrap"><table><thead><tr><th>#</th><th>Technician</th><th class="r">Sessions</th><th class="r">KPI</th><th class="r">Avg KPI</th></tr></thead><tbody>' +
+        top.map(function (x, i) { return '<tr><td>' + rankBadge(i + 1) + '</td><td>' + techLink(x.tech) + '</td><td class="r">' + F.n0(x.sessions) + '</td><td class="r">' + F.n1(x.kpi) + '</td><td class="r">' + F.n2(x.avgKpi) + '</td></tr>'; }).join('') +
+        '</tbody></table></div>' : '<div class="empty">No sessions in this period.</div>';
+
+      var trainHtml, coverage = '', focusNow = '';
+      if (!t.available) trainHtml = '<div class="pending">' + esc(t.error || 'Training data is not available.') + '</div>';
+      else {
+        trainHtml = feedList(t.feed.slice(0, 8), masterMapFor(t));
+        var counts = {}; STATUS_ORDER.forEach(function (s) { counts[s] = 0; });
+        var focus = [];
+        t.roster.forEach(function (p) {
+          var f = [];
+          t.categories.forEach(function (c) { counts[p.statuses[c]]++; if (p.statuses[c] === 'Focused Training') f.push(c); });
+          if (f.length) focus.push([p.name, f]);
+        });
+        var total = t.roster.length * t.categories.length;
+        coverage = card({ title: 'Sign-off coverage', subtitle: plural(t.roster.length, 'technician') + ' × ' + t.categories.length + ' categories' },
+          stackBar(counts, total || 1, true) + '<div style="margin-top:12px">' + legend() + '</div>' +
+          '<dl class="stats c4 mt">' + STATUS_ORDER.slice(0, 4).map(function (s) { return '<div><dd>' + F.pct(total ? counts[s] / total : null) + '</dd><dt>' + s + '</dt></div>'; }).join('') + '</dl>');
+        var mm = masterMapFor(t);
+        focusNow = card({ title: 'In Focused Training now', subtitle: plural(focus.length, 'technician'), actions: '<a class="link" href="#/signoffs">All statuses</a>' },
+          focus.length ? '<ul class="rows scrolly">' + focus.map(function (f) {
+            return '<li><div style="flex:1;min-width:0">' + (mm(f[0]) ? techLink(mm(f[0]), f[0]) : '<span class="name">' + esc(f[0]) + '</span>') +
+              '<div class="muted" style="font-size:12px">' + esc(f[1].join(', ')) + '</div></div>' + pill('Focused Training') + '</li>'; }).join('') + '</ul>'
+            : '<div class="empty">Nobody is in Focused Training.</div>');
+      }
+      return header('Overview', periodText(r.period) + (r.period.latest ? ' · data through ' + fmtDate(r.period.latest) : ''), periodPicker()) +
+        stats(items) +
+        '<div class="grid g2 mt">' +
+          card({ title: 'Top 10 technicians', subtitle: 'Ranked by total KPI', actions: '<a class="link" href="#/leaderboard">Full leaderboard</a>' }, topHtml) +
+          card({ title: 'Latest training activity', subtitle: 'Status changes logged by the Mentor Training Dashboard', actions: '<a class="link" href="#/training">All activity</a>' }, trainHtml) +
+        '</div>' +
+        (t.available ? '<div class="grid g2 mt">' + coverage + focusNow + '</div>' : '');
+    });
+  }
+
+  /** training-sheet name -> Master name (or '') */
+  function masterMapFor() {
+    var m = keyMap(S.init.techs);
+    return function (n) { return m[nameKey(n)] || ''; };
+  }
+
+  function feedList(rows, mm) {
+    if (!rows.length) return '<div class="empty">No status changes logged yet.</div>';
+    return '<ul class="timeline">' + rows.map(function (x) {
+      var who = mm(x.tech);
+      return '<li class="tl-item" style="--dotc:' + STATUS_COLOR[x.to] + '"><div class="when">' + esc(fmtDateTime(x.at)) + (x.source ? ' · ' + esc(x.source) : '') + '</div>' +
+        '<div class="what">' + (who ? techLink(who, x.tech) : '<span class="name">' + esc(x.tech) + '</span>') + '<span class="muted">' + esc(x.category) + '</span>' +
+        pill(x.from) + '<span class="arrow">→</span>' + pill(x.to) + '</div></li>';
+    }).join('') + '</ul>';
+  }
+
+  /* ---------- Technicians ---------- */
+  function technicians() {
+    return Promise.all([report(''), trainingAll()]).then(function (res) {
+      var r = res[0], t = res[1];
+      var byName = {}; r.ranking.forEach(function (x) { byName[x.tech] = x; });
+      var tr = {}; (t.roster || []).forEach(function (p) { tr[nameKey(p.name)] = p; });
+      var trKeys = keyMap((t.roster || []).map(function (p) { return p.name; }));
+      var rows = S.init.techs.map(function (n) {
+        var x = byName[n] || { sessions: 0, kpi: 0, avgKpi: null, workDays: 0 };
+        var p = trKeys[nameKey(n)] ? tr[nameKey(n)] : null;
+        var c = { 'Yes': 0, 'Focused Training': 0, 'Working On It': 0 };
+        if (p) t.categories.forEach(function (k) { if (c[p.statuses[k]] !== undefined) c[p.statuses[k]]++; });
+        return { name: n, sessions: x.sessions, kpi: x.kpi, avgKpi: x.avgKpi, workDays: x.workDays, price: x.price, avgPerDay: x.avgPerDay,
+          yes: p ? c['Yes'] : null, focus: p ? c['Focused Training'] : null, work: p ? c['Working On It'] : null };
+      });
+      var cols = [['name', 'Technician'], ['sessions', 'Sessions', 'n0'], ['kpi', 'KPI', 'n1'], ['avgKpi', 'Avg KPI', 'n2'], ['workDays', 'Work days', 'n0'],
+        ['yes', 'Signed off', 'so'], ['focus', 'Focused', 'n0'], ['work', 'Working on it', 'n0']];
+      if (r.revenue) cols.push(['price', 'List price', 'usd0'], ['avgPerDay', 'Per work day', 'usd0']);
+      var sort = { k: 'kpi', dir: -1 };
+      var total = (t.categories || []).length;
+      function draw() {
+        var q = ($('q') && $('q').value || '').toLowerCase();
+        var list = rows.filter(function (x) { return !q || x.name.toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) {
+          var va = a[sort.k], vb = b[sort.k];
+          if (sort.k === 'name') return sort.dir * String(va).localeCompare(String(vb));
+          return sort.dir * ((va == null ? -1 : va) - (vb == null ? -1 : vb)) || a.name.localeCompare(b.name);
+        });
+        $('tbody').innerHTML = list.map(function (x) {
+          return '<tr class="click" data-href="#/tech/' + enc(x.name) + '">' + cols.map(function (c) {
+            if (c[0] === 'name') return '<td>' + techLink(x.name) + '</td>';
+            if (c[2] === 'so') return '<td class="r">' + (x.yes == null ? '<span class="dim">not on tracker</span>' : x.yes + ' / ' + total) + '</td>';
+            return '<td class="r">' + (x[c[0]] == null ? '–' : F[c[2]](x[c[0]])) + '</td>';
+          }).join('') + '</tr>';
+        }).join('') || '<tr><td colspan="' + cols.length + '" class="empty">No technician matches.</td></tr>';
+        Array.prototype.forEach.call(document.querySelectorAll('th button[data-k]'), function (b) { b.classList.toggle('on', b.getAttribute('data-k') === sort.k); });
+      }
+      after = function () {
+        draw();
+        $('q').addEventListener('input', draw);
+        Array.prototype.forEach.call(document.querySelectorAll('th button[data-k]'), function (b) {
+          b.addEventListener('click', function () { var k = b.getAttribute('data-k'); sort = { k: k, dir: sort.k === k ? -sort.dir : (k === 'name' ? 1 : -1) }; draw(); });
+        });
+      };
+      return header('Technicians', periodText(r.period) + ' · ' + plural(S.init.techs.length, 'active technician'), periodPicker()) +
+        card({ title: 'All technicians', subtitle: 'Click a technician for their numbers and training', actions: lockNote() },
+          '<div class="filters"><div class="search">' + icon('search', '') + '<input class="input" id="q" placeholder="Search technicians" autocomplete="off"></div></div>' +
+          '<div class="tablewrap"><table><thead><tr>' + cols.map(function (c) { return '<th class="' + (c[0] === 'name' ? '' : 'r') + '"><button data-k="' + c[0] + '">' + esc(c[1]) + '</button></th>'; }).join('') +
+          '</tr></thead><tbody id="tbody"></tbody></table></div>');
+    });
+  }
+
+  /* ---------- Leaderboard (sessions and KPI only, like the tech cards) ---------- */
+  function leaderboard() {
+    return report('').then(function (r) {
+      var by = saved('lbBy') || 'kpi';
+      var list = r.ranking.slice().sort(function (a, b) { return (b[by] - a[by]) || (by === 'kpi' ? b.sessions - a.sessions : b.kpi - a.kpi) || a.tech.localeCompare(b.tech); });
+      after = function () {
+        Array.prototype.forEach.call(document.querySelectorAll('[data-lb]'), function (b) {
+          b.addEventListener('click', function () { saved('lbBy', b.getAttribute('data-lb')); route(); });
+        });
+      };
+      return header('Leaderboard', periodText(r.period) + ' · sessions and KPI only (no revenue), the same as the leaderboard on each tech card', periodPicker()) +
+        '<div class="chips">' + [['kpi', 'Rank by KPI'], ['sessions', 'Rank by sessions']].map(function (c) {
+          return '<button class="chip' + (by === c[0] ? ' on' : '') + '" data-lb="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>' +
+        card({ title: plural(list.length, 'technician') },
+          list.length ? '<div class="tablewrap"><table><thead><tr><th>Rank</th><th>Technician</th><th class="r">Sessions</th><th class="r">KPI</th><th class="r">Avg KPI / session</th><th class="r">Work days</th></tr></thead><tbody>' +
+          list.map(function (x, i) { return '<tr class="click" data-href="#/tech/' + enc(x.tech) + '"><td>' + rankBadge(i + 1) + '</td><td>' + techLink(x.tech) + '</td><td class="r">' + F.n0(x.sessions) + '</td><td class="r">' + F.n1(x.kpi) + '</td><td class="r">' + F.n2(x.avgKpi) + '</td><td class="r">' + F.n0(x.workDays) + '</td></tr>'; }).join('') +
+          '</tbody></table></div>' : '<div class="empty">No sessions in this period.</div>');
+    });
+  }
+
+  /* ---------- One technician ---------- */
+  function techPage(name) {
+    if (!name) { go('#/technicians'); return ''; }
+    return Promise.all([report(name), training(name)]).then(function (res) {
+      var r = res[0], t = res[1], me = r.me, tm = r.team;
+      var rankList = r.ranking.slice();
+      var myRank = rankList.findIndex(function (x) { return x.tech === name; }) + 1;
+      var yes = 0, total = (t.categories || []).length;
+      if (t.available && t.matched) t.categories.forEach(function (c) { if (t.statuses[c] === 'Yes') yes++; });
+      var sub = [periodText(r.period)];
+      if (myRank) sub.push('#' + myRank + ' of ' + rankList.length + ' by KPI');
+      if (t.matched) sub.push(yes + ' of ' + total + ' categories signed off');
+      if (t.hireDate) sub.push('hired ' + fmtDate(t.hireDate));
+
+      var items = [
+        { label: 'Sessions', value: F.n0(me.sessions), hint: vsTeam(me.sessions, tm.sessions, F.n1) },
+        { label: 'Total KPI', value: F.n1(me.kpi), hint: vsTeam(me.kpi, tm.kpi, F.n1) },
+        { label: 'Avg KPI per session', value: F.n2(me.avgKpi), hint: vsTeam(me.avgKpi, tm.avgKpi, F.n2) },
+        { label: 'Work days', value: F.n0(me.workDays), hint: vsTeam(me.workDays, tm.workDays, F.n1) },
+        { label: 'Invoiced', value: F.n0(me.invoiced), hint: vsTeam(me.invoiced, tm.invoiced, F.n1) },
+        { label: 'Not billable', value: F.n0(me.notBillable), hint: F.pct(me.sessions ? me.notBillable / me.sessions : null) + ' of sessions' }
+      ];
+      if (r.revenue) items.push({ label: 'Invoice list price', value: F.usd0(me.price), hint: vsTeam(me.price, tm.price, F.usd0) },
+        { label: 'List price per work day', value: F.usd0(me.avgPerDay), hint: vsTeam(me.avgPerDay, tm.avgPerDay, F.usd0) });
+
+      return '<a class="back" href="#/technicians">' + icon('back') + 'All technicians</a>' +
+        header(name, sub.join(' · '), periodPicker()) +
+        stats(items, items.length > 6 ? 'c4' : 'c3') +
+        '<div class="grid g5 mt">' +
+          '<div class="span3">' + card({ title: 'KPI by day', subtitle: 'This technician vs the team average per technician' }, trendChart(r.trend)) + '</div>' +
+          '<div class="span2">' + card({ title: 'Leaderboard', subtitle: 'Top 10 by KPI · sessions and KPI only' }, miniBoard(rankList, name)) + '</div>' +
+        '</div>' +
+        '<div class="grid g2 mt">' + hoursCard(r.hours, me) + mixCard(r.share) + '</div>' +
+        '<h2 style="margin:32px 0 4px;font-size:18px;color:#fff;font-weight:600">Training</h2>' +
+        '<p class="muted" style="margin:0 0 16px;font-size:13px">From the Mentor Training Dashboard. Status changes made there show up here automatically.</p>' +
+        trainingBlock(t) +
+        '<div class="mt">' + sessionsCard(r) + '</div>';
+    }).then(function (html) {
+      var prev = after;
+      after = function () { if (prev) prev(); sessionSearch(); };
+      return html;
+    });
+  }
+
+  function miniBoard(list, name) {
+    if (!list.length) return '<div class="empty">No sessions in this period.</div>';
+    var i = list.findIndex(function (x) { return x.tech === name; });
+    var show = list.slice(0, 10).map(function (x, k) { return [k + 1, x]; });
+    var gap = i >= 10;
+    if (gap) show.push(null, [i + 1, list[i]]);
+    var out = '<div class="tablewrap"><table><thead><tr><th>#</th><th>Technician</th><th class="r">Sessions</th><th class="r">KPI</th></tr></thead><tbody>' +
+      show.map(function (s) {
+        if (!s) return '<tr class="gap"><td colspan="4">…</td></tr>';
+        return '<tr class="' + (s[1].tech === name ? 'me' : '') + '"><td>' + rankBadge(s[0]) + '</td><td>' + techLink(s[1].tech) + '</td><td class="r">' + F.n0(s[1].sessions) + '</td><td class="r">' + F.n1(s[1].kpi) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    out += '<p class="muted" style="margin:12px 0 0;font-size:12px">' + (i >= 0 ? name + ' is #' + (i + 1) + ' of ' + list.length + ' technicians.' : name + ' has no sessions in this period.') + '</p>';
+    return out;
+  }
+
+  function hoursCard(h, me) {
+    var body;
+    if (!h || !h.ready) body = '<div class="pending"><b>Waiting for the first Workday import.</b> Once Workday hours are imported (menu: Import Workday hours…), this shows Workday hours, eliminated hours (mentor, trouble car, I-CAR), net hours and KPI per 8 hours.</div>';
+    else if (!h.found) body = '<div class="pending"><b>No Workday hours in this period.</b> Hours are imported for other dates. Check the Workday Names tab if this technician\'s hours are missing.</div>';
+    else body = '<dl class="stats c2">' +
+      '<div><dd>' + F.n2(h.workday) + '</dd><dt>Workday hours</dt></div>' +
+      '<div><dd>' + F.n2(h.eliminated) + '</dd><dt>Eliminated hours</dt><span class="hint">Mentor, trouble car, I-CAR</span></div>' +
+      '<div><dd>' + F.n2(h.net) + '</dd><dt>Net hours</dt></div>' +
+      '<div><dd>' + F.n2(h.kpiPer8) + '</dd><dt>KPI per 8 hr</dt><span class="hint">' + F.n2(h.kpiPerHour) + ' per hour</span></div></dl>' +
+      '<p class="muted" style="margin:12px 0 0;font-size:12px">Hours imported through ' + esc(fmtDate(h.through)) + '. Net sales per 8 hr is on the tech card and will be added here next.</p>';
+    return card({ title: 'Hours & productivity', subtitle: 'From the Workday hours import' }, body);
+  }
+
+  function mixCard(share) {
+    var rows = (share || []).filter(function (s) { return s.mine || s.available; });
+    if (!rows.length) return card({ title: 'Make share' }, '<div class="empty">No sessions in this period.</div>');
+    var max = Math.max.apply(null, rows.map(function (s) { return s.share || 0; }).concat([0.0001]));
+    return card({ title: 'Make share', subtitle: 'Sessions by make group, and this technician\'s share of all sessions in that group' },
+      '<div class="tablewrap"><table><thead><tr><th>Make group</th><th class="r">Mine</th><th class="r">Team avg</th><th>Share</th></tr></thead><tbody>' +
+      rows.map(function (s) {
+        return '<tr><td>' + esc(s.group) + '</td><td class="r">' + F.n0(s.mine) + '</td><td class="r">' + F.n1(s.team) + '</td><td style="min-width:140px"><div style="display:flex;align-items:center;gap:8px"><div class="bar" style="flex:1"><div style="width:' + ((s.share || 0) / max * 100) + '%;background:var(--red)"></div></div><span class="num" style="font-size:12px;width:44px;text-align:right">' + F.pct(s.share) + '</span></div></td></tr>';
+      }).join('') + '</tbody></table></div>');
+  }
+
+  function trainingBlock(t) {
+    if (!t.available) return '<div class="pending">' + esc(t.error || 'Training data is not available right now.') + '</div>';
+    if (!t.matched) return '<div class="pending"><b>' + esc(t.tech) + ' is not on the Mentor Tracking roster</b> (or the name is spelled differently there). Add them in Monday.com, or make the names match, and their training shows here.</div>';
+    var counts = {}; STATUS_ORDER.forEach(function (s) { counts[s] = 0; });
+    t.categories.forEach(function (c) { counts[t.statuses[c]]++; });
+    var grid = '<div style="margin-bottom:12px">' + stackBar(counts, t.categories.length, true) + '</div>' +
+      '<div class="catgrid">' + t.categories.map(function (c) { return '<div><span>' + esc(c) + '</span>' + pill(t.statuses[c]) + '</div>'; }).join('') + '</div>';
+    var targetsHtml = t.targets.filter(function (x) { return x.status === 'Open'; }).map(targetBox).join('');
+    var mm = function (n) { return n === t.matched ? '' : ''; };
+    var timeline = t.log.length ? feedList(t.log.slice(0, 60), mm).replace(/<a class="name hov"[^>]*>[^<]*<\/a>|<span class="name">[^<]*<\/span>/g, '') : '<div class="empty">No status changes logged yet for ' + esc(t.matched) + '.</div>';
+    var ses = t.sessions.length ? '<div class="tablewrap"><table><thead><tr><th>Date</th><th>Log</th><th>Vehicle</th><th>Mentor</th>' + (S.init.viewer.manager ? '<th>Notes</th>' : '') + '</tr></thead><tbody>' +
+      t.sessions.map(function (s) {
+        return '<tr><td>' + esc(fmtDate(s.date.slice(0, 10))) + '</td><td>' + (s.log === 'Focused Training' ? pill('Focused Training') : esc(s.log)) + '</td><td>' + esc(s.vehicle) + (s.make ? '<div class="dim" style="font-size:12px">' + esc(s.make) + '</div>' : '') + '</td><td>' + esc(s.mentor || '—') + '</td>' +
+          (S.init.viewer.manager ? '<td class="wrap"><div class="note">' + esc(s.notes) + '</div></td>' : '') + '</tr>';
+      }).join('') + '</tbody></table></div>' + (t.sessionsTotal > t.sessions.length ? '<p class="muted" style="font-size:12px">Newest ' + t.sessions.length + ' of ' + t.sessionsTotal + ' sessions.</p>' : '')
+      : '<div class="empty">No mentor sessions found for ' + esc(t.matched) + '.</div>';
+    return '<div class="grid g5">' +
+      '<div class="span3">' + card({ title: 'Sign-off status', subtitle: t.matched + ' on the Mentor Tracking roster' }, grid + '<div style="margin-top:12px">' + legend() + '</div>') + '</div>' +
+      '<div class="span2">' + (targetsHtml ? card({ title: 'Sign-off targets' }, '<div style="display:grid;gap:12px">' + targetsHtml + '</div>') + '<div style="height:24px"></div>' : '') +
+        card({ title: 'Status change log', subtitle: plural(t.log.length, 'change') }, timeline) + '</div>' +
+      '</div>' +
+      '<div class="mt">' + card({ title: 'Mentor sessions', subtitle: 'Sessions this technician attended (Focused Training and the make logs)' }, ses) + '</div>';
+  }
+
+  function daysLeft(iso) {
+    var t = new Date(iso + 'T00:00:00'), n = new Date(); n.setHours(0, 0, 0, 0);
+    return Math.round((t - n) / 864e5);
+  }
+  function targetBox(x) {
+    var d = daysLeft(x.target), cls = d < 0 ? 'late' : d <= 7 ? 'soon' : '';
+    var big = d < 0 ? plural(-d, 'day') + ' late' : d === 0 ? 'Due today' : plural(d, 'day') + ' left';
+    var agreed = x.agreed ? new Date(x.agreed + 'T00:00:00') : null, tgt = new Date(x.target + 'T00:00:00');
+    var prog = agreed && tgt > agreed ? Math.max(0, Math.min(1, (new Date() - agreed) / (tgt - agreed))) : 0;
+    return '<div class="target ' + cls + '"><div class="lbl">' + esc(x.category) + '</div><div class="big">' + big + '</div>' +
+      '<div class="clock">Target ' + esc(fmtDate(x.target)) + (x.agreed ? ' · agreed ' + esc(fmtDate(x.agreed)) : '') + '</div>' +
+      (x.notes ? '<div class="meta">' + esc(x.notes) + '</div>' : '') +
+      '<div class="bar"><div style="width:' + (prog * 100) + '%"></div></div></div>';
+  }
+
+  function sessionsCard(r) {
+    var money = r.revenue;
+    S.sessList = r.sessions; S.sessMoney = money;
+    return card({ title: 'Sessions', subtitle: plural(r.sessionsTotal, 'session') + ' in this period' + (r.sessionsTotal > r.sessions.length ? ' (newest ' + r.sessions.length + ' listed)' : '') },
+      '<div class="filters"><div class="search">' + icon('search', '') + '<input class="input" id="sq" placeholder="Search session, vehicle, status" autocomplete="off"></div></div>' +
+      '<div class="tablewrap"><table><thead><tr><th>Date</th><th>Session</th><th>Vehicle</th><th>Scan</th><th class="r">ADAS</th><th class="r">KPI</th>' + (money ? '<th class="r">List price</th>' : '') + '<th>Status</th></tr></thead><tbody id="sbody"></tbody></table></div>' +
+      '<div class="pager"><span id="scount"></span><div><button class="btn sm" id="smore" hidden>Show more</button></div></div>');
+  }
+  function sessionSearch() {
+    if (!$('sbody')) return;
+    var shown = 100;
+    function draw() {
+      var q = $('sq').value.toLowerCase();
+      var list = q ? S.sessList.filter(function (s) { return (s.date + ' ' + s.id + ' ' + s.vehicle + ' ' + s.scan + ' ' + s.status).toLowerCase().indexOf(q) >= 0; }) : S.sessList;
+      $('sbody').innerHTML = list.slice(0, shown).map(function (s) {
+        var st = s.status === 'Invoiced' ? '<span class="pill p-yes"><i></i>Invoiced</span>' : s.status === 'Not Billable' ? '<span class="pill p-no"><i></i>Not Billable</span>' : '<span class="pill p-work"><i></i>Open</span>';
+        return '<tr><td>' + esc(fmtDate(s.date)) + '</td><td class="num">' + esc(s.id) + '</td><td>' + esc(s.vehicle) + '</td><td>' + esc(s.scan) + '</td><td class="r">' + F.n0(s.adas) + '</td><td class="r">' + F.n1(s.kpi) + '</td>' +
+          (S.sessMoney ? '<td class="r">' + F.usd0(s.price) + '</td>' : '') + '<td>' + st + '</td></tr>';
+      }).join('') || '<tr><td colspan="8" class="empty">No sessions.</td></tr>';
+      $('scount').textContent = 'Showing ' + Math.min(shown, list.length) + ' of ' + list.length;
+      $('smore').hidden = list.length <= shown;
+    }
+    $('sq').addEventListener('input', function () { shown = 100; draw(); });
+    $('smore').addEventListener('click', function () { shown += 200; draw(); });
+    draw();
+  }
+
+  function trendChart(trend) {
+    if (!trend || !trend.length) return '<div class="empty">No sessions in this period.</div>';
+    var pts = trend;
+    if (pts.length > 62) {   // long periods: weekly totals
+      var wk = {}, order = [];
+      pts.forEach(function (d) {
+        var dt = new Date(d.date + 'T00:00:00'); dt.setDate(dt.getDate() - (dt.getDay() + 6) % 7);
+        var k = dt.toISOString().slice(0, 10);
+        if (!wk[k]) { wk[k] = { date: k, mine: 0, team: 0 }; order.push(k); }
+        wk[k].mine += d.mine; wk[k].team += d.team;
+      });
+      pts = order.map(function (k) { return wk[k]; });
+    }
+    var W = 640, H = 240, L = 36, R = 8, T = 10, B = 26;
+    var max = Math.max.apply(null, pts.map(function (d) { return Math.max(d.mine, d.team); }).concat([1]));
+    var raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), st = [1, 2, 2.5, 5, 10].filter(function (m) { return m * mag >= raw; })[0] * mag, top = st * 4;
+    var x = function (i) { return pts.length === 1 ? (L + W - R) / 2 : L + (W - L - R) * i / (pts.length - 1); };
+    var y = function (v) { return T + (H - T - B) * (1 - v / top); };
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="KPI by day">';
+    for (var g = 0; g <= 4; g++) { var gy = y(st * g); s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + gy + '" y2="' + gy + '" stroke="#2a2a2e"/><text x="' + (L - 6) + '" y="' + (gy + 4) + '" text-anchor="end">' + (+(st * g).toFixed(1)) + '</text>'; }
+    var every = Math.ceil(pts.length / 8);
+    pts.forEach(function (d, i) { if (i % every === 0 || i === pts.length - 1) { var p = d.date.split('-'); s += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle">' + (+p[1]) + '/' + (+p[2]) + '</text>'; } });
+    var line = function (k) { return pts.map(function (d, i) { return x(i).toFixed(1) + ',' + y(d[k]).toFixed(1); }).join(' '); };
+    s += '<polygon fill="rgba(225,29,29,.12)" points="' + x(0) + ',' + y(0) + ' ' + line('mine') + ' ' + x(pts.length - 1) + ',' + y(0) + '"/>';
+    s += '<polyline fill="none" stroke="#a1a1aa" stroke-width="2" stroke-dasharray="5 4" points="' + line('team') + '"/>';
+    s += '<polyline fill="none" stroke="#f25555" stroke-width="2.5" points="' + line('mine') + '"/>';
+    if (pts.length <= 31) pts.forEach(function (d, i) { s += '<circle cx="' + x(i) + '" cy="' + y(d.mine) + '" r="3" fill="#f25555"><title>' + d.date + ': ' + F.n1(d.mine) + ' KPI (team ' + F.n1(d.team) + ')</title></circle>'; });
+    return '<div class="chart"><div class="lg"><span><i style="background:#f25555"></i>Technician</span><span><i style="background:#a1a1aa"></i>Team avg per technician</span>' + (pts !== trend ? '<span>Weekly totals</span>' : '') + '</div>' + s + '</svg></div>';
+  }
+
+  /* ---------- Training activity (everyone) ---------- */
+  function trainingPage() {
+    return trainingAll().then(function (t) {
+      if (!t.available) return header('Training Activity') + '<div class="pending">' + esc(t.error) + '</div>';
+      var mm = masterMapFor(t);
+      var f = saved('feedTo') || 'All';
+      after = function () {
+        function draw() {
+          var q = $('fq').value.toLowerCase();
+          var rows = t.feed.filter(function (x) { return (f === 'All' || x.to === f) && (!q || (x.tech + ' ' + x.category).toLowerCase().indexOf(q) >= 0); });
+          $('feed').innerHTML = feedList(rows, mm);
+          $('fcount').textContent = plural(rows.length, 'change');
+        }
+        Array.prototype.forEach.call(document.querySelectorAll('[data-to]'), function (b) {
+          b.addEventListener('click', function () {
+            f = b.getAttribute('data-to'); saved('feedTo', f);
+            Array.prototype.forEach.call(document.querySelectorAll('[data-to]'), function (c) { c.classList.toggle('on', c === b); });
+            draw();
+          });
+        });
+        $('fq').addEventListener('input', draw);
+        draw();
+      };
+      return header('Training Activity', 'Every sign-off, Focused Training and status change logged by the Mentor Training Dashboard, newest first.') +
+        '<div class="chips">' + ['All', 'Yes', 'Focused Training', 'Working On It', 'No'].map(function (s) {
+          return '<button class="chip' + (f === s ? ' on' : '') + '" data-to="' + esc(s) + '">' + (s === 'All' ? 'All changes' : s === 'Yes' ? 'Signed off' : 'Moved to ' + s) + '</button>'; }).join('') + '</div>' +
+        card({ title: 'Status changes', subtitle: 'Newest ' + t.feed.length + ' changes', actions: '<span class="muted" id="fcount" style="font-size:12px"></span>' },
+          '<div class="filters"><div class="search">' + icon('search', '') + '<input class="input" id="fq" placeholder="Search technician or category" autocomplete="off"></div></div><div id="feed"></div>');
+    });
+  }
+
+  /* ---------- Sign-off status grid ---------- */
+  function signoffs() {
+    return trainingAll().then(function (t) {
+      if (!t.available) return header('Sign-off Status') + '<div class="pending">' + esc(t.error) + '</div>';
+      var mm = masterMapFor(t);
+      var short = function (c) { return c.replace('Hyundai / Kia / Genesis', 'Hyundai/Kia').replace('Jaguar / Land Rover', 'JLR').replace('Volkswagen / Audi', 'VW/Audi').replace('Consult 4 Nissan', 'Consult 4').replace('Nissan / Infiniti', 'Nissan').replace('Toyota / Lexus', 'Toyota').replace('Honda / Acura', 'Honda').replace('Ford / Lincoln', 'Ford').replace('General Motors', 'GM').replace('BMW / Mini', 'BMW'); };
+      return header('Sign-off Status', 'Where every technician stands in each category, from the Mentor Tracking roster.') +
+        card({ title: plural(t.roster.length, 'technician'), actions: legend() },
+          '<div class="tablewrap"><table><thead><tr><th>Technician</th><th class="r">Signed off</th>' + t.categories.map(function (c) { return '<th title="' + esc(c) + '" style="text-align:center">' + esc(short(c)) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+          t.roster.map(function (p) {
+            var yes = t.categories.filter(function (c) { return p.statuses[c] === 'Yes'; }).length, who = mm(p.name);
+            return '<tr><td>' + (who ? techLink(who, p.name) : '<span class="name">' + esc(p.name) + '</span>') + '</td><td class="r">' + yes + ' / ' + t.categories.length + '</td>' +
+              t.categories.map(function (c) { var s = p.statuses[c]; return '<td style="text-align:center" title="' + esc(c + ': ' + s) + '"><span class="dot" style="width:12px;height:12px;background:' + STATUS_COLOR[s] + '"></span></td>'; }).join('') + '</tr>';
+          }).join('') + '</tbody></table></div>');
+    });
+  }
+
+  /* ---------- Sign-off targets ---------- */
+  function targets() {
+    return trainingAll().then(function (t) {
+      if (!t.available) return header('Sign-off targets') + '<div class="pending">' + esc(t.error) + '</div>';
+      var mm = masterMapFor(t);
+      var list = t.targets.slice().sort(function (a, b) { return a.target.localeCompare(b.target); });
+      return header('Sign-off targets', 'Expected sign-off dates set on the Mentor Training Dashboard. Set or change them there.') +
+        (list.length ? '<div class="grid g3">' + list.map(function (x) {
+          var who = mm(x.tech);
+          return '<div><div style="margin-bottom:6px">' + (who ? techLink(who, x.tech) : '<span class="name">' + esc(x.tech) + '</span>') + '</div>' + targetBox(x) + '</div>';
+        }).join('') + '</div>' : card({}, '<div class="empty">No open sign-off targets.</div>'));
+    });
+  }
+
+  /* ============================== wiring ============================== */
+  document.addEventListener('change', function (e) {
+    var el = e.target;
+    if (el.matches('[data-period]')) { S.period = el.value; saved('period', S.period); route(); }
+    else if (el.matches('[data-from]')) { S.from = el.value; saved('from', S.from); route(); }
+    else if (el.matches('[data-to]')) { S.to = el.value; saved('to', S.to); route(); }
+  });
+  document.addEventListener('click', function (e) {
+    // Apps Script runs this page in a frame with <base target="_top">, so a plain "#/..." link would
+    // load the frame's inner address in the whole tab (a white page). Page links switch here instead.
+    var a = e.target.closest('a[href^="#"]');
+    if (a) { e.preventDefault(); go(a.getAttribute('href')); return; }
+    var act = e.target.closest('[data-act]');
+    if (act && act.getAttribute('data-act') === 'reload') { cache = {}; fresh = true; route(); return; }
+    if (act && act.getAttribute('data-act') === 'menu') { $('side').classList.add('open'); $('scrim').hidden = false; return; }
+    if (e.target.id === 'scrim') { $('side').classList.remove('open'); $('scrim').hidden = true; return; }
+    var tr = e.target.closest('tr[data-href]');
+    if (tr && !e.target.closest('a,button')) go(tr.getAttribute('data-href'));
+  });
+  window.addEventListener('hashchange', route);
+  /** Opens a page ("#/technicians"). Also puts it in the browser's address bar, so Back works and links can be shared. */
+  function go(hash) {
+    if (location.hash === hash) { route(); return; }
+    location.hash = hash;   // the frame's own hash: fires hashchange -> route()
+    try { google.script.history.push(null, null, hash.replace(/^#/, '')); } catch (err) { /* outside Apps Script */ }
+  }
+  // Back/forward in the browser, and a shared link that opens straight to a page.
+  try {
+    google.script.history.setChangeHandler(function (ev) { var h = '#' + (ev.location.hash || '/'); if (location.hash !== h) location.hash = h; });
+    google.script.url.getLocation(function (loc) { if (loc.hash && location.hash !== '#' + loc.hash) location.hash = '#' + loc.hash; });
+  } catch (err) { /* outside Apps Script */ }
+
+  call('mmWebInit', []).then(function (init) {
+    S.init = init;
+    if (init.periods.indexOf(S.period) < 0) S.period = 'This Month';
+    route();
+    // Badge on "Sign-off targets": open targets due within 7 days or late.
+    trainingAll().then(function (t) {
+      var n = (t.targets || []).filter(function (x) { return daysLeft(x.target) <= 7; }).length;
+      var b = document.querySelector('[data-badge]');
+      if (n) { b.textContent = n; b.hidden = false; b.classList.add('hot'); }
+    }).catch(function () {});
+  }).catch(function (e) { showError('Starting up (mmWebInit)', e); });
+})();
+</script>
