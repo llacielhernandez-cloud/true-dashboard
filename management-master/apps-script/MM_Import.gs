@@ -152,6 +152,7 @@ function mmImportCsv(fileId, opts) {
       kpiMismatch: kpiMismatch,
       openSessions: openSessions,
       unknownMakes: Object.keys(unknownMakes),
+      ignoredColumns: parsed.ignored,
       rawCellsUsed: raw.getMaxRows() * raw.getMaxColumns()
     };
  
@@ -241,10 +242,12 @@ function mmParseOpusCsv_(file) {
   if (parsed.length < 2) throw new Error(file.getName() + ' has no session rows.');
  
   const headers = parsed[0].map(h => String(h).trim());
-  const unknown = headers.filter(h => MM.MASTER_HEADERS.indexOf(h) === -1);
-  if (unknown.length) throw new Error('Unrecognized CSV columns: ' + unknown.join(', '));
   if (new Set(headers).size !== headers.length) throw new Error('CSV has duplicate column names.');
-  if (headers.indexOf('SessionID') === -1) throw new Error('CSV has no SessionID column.');
+  // Columns are matched by name, so new OPUS columns (e.g. State, Dec 2026) are skipped and
+  // reported in the Import Log. Older exports lack some columns, so only these are required.
+  const missing = MM.REQUIRED_CSV_HEADERS.filter(h => headers.indexOf(h) === -1);
+  if (missing.length) throw new Error('CSV is missing required columns: ' + missing.join(', '));
+  const ignored = headers.filter(h => h && MM.MASTER_HEADERS.indexOf(h) === -1);
  
   const sourceIndexes = MM.MASTER_HEADERS.map(h => headers.indexOf(h));
   const rows = new Map();
@@ -261,7 +264,7 @@ function mmParseOpusCsv_(file) {
     if (rows.has(id)) duplicateIds++;
     rows.set(id, mapped);   // last occurrence wins
   }
-  return { rows: rows, sourceIndexes: sourceIndexes, duplicateIds: duplicateIds };
+  return { rows: rows, sourceIndexes: sourceIndexes, duplicateIds: duplicateIds, ignored: ignored };
 }
  
 function mmCheckRawHeaders_(raw) {
@@ -278,6 +281,7 @@ function mmWriteImportLog_(log, r) {
   const notes = r.error ? 'FAILED: ' + r.error : [
     'Complete',
     r.duplicateIdsInFile ? 'duplicate IDs in CSV: ' + r.duplicateIdsInFile : '',
+    r.ignoredColumns && r.ignoredColumns.length ? 'columns not imported: ' + r.ignoredColumns.join('/') : '',
     r.kpiComputed ? 'KPI filled: ' + r.kpiComputed : '',
     r.kpiMismatch ? 'KPI differs from formula: ' + r.kpiMismatch : '',
     r.openSessions ? 'OPEN sessions: ' + r.openSessions : '',
@@ -298,6 +302,7 @@ function mmImportSummary_(r) {
     'File: ' + r.fileName,
     'Sessions in file: ' + r.received,
     'New: ' + r.added + '   Updated: ' + r.updated + '   Unchanged: ' + r.unchanged,
+    r.ignoredColumns && r.ignoredColumns.length ? 'Columns not imported (not in Raw Data): ' + r.ignoredColumns.join(', ') : '',
     r.kpiComputed ? 'KPI filled by formula: ' + r.kpiComputed : '',
     r.kpiMismatch ? 'KPI differs from formula: ' + r.kpiMismatch : '',
     r.openSessions ? 'Open sessions (KPI 0.50): ' + r.openSessions : '',

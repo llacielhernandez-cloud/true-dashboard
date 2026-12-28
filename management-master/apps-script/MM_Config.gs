@@ -172,6 +172,10 @@ const MM = {
 };
  
 MM.MASTER_HEADERS = MM.OPUS_HEADERS.concat(MM.LEGACY_HEADERS);
+// An OPUS CSV must have these columns (by name, any order). Other known columns may be
+// missing (older exports), and unknown extra columns are skipped and noted in the Import Log.
+MM.REQUIRED_CSV_HEADERS = ['SessionID', 'WindowsLogin', 'Date', 'VehicleMake', 'Services',
+  'Closed_Invoiced', 'Closed_NotBillable'];
  
 /** Returns the environment for the bound spreadsheet, or throws. */
 function mmEnv() {
