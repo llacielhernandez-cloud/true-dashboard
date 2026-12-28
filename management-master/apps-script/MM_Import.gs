@@ -153,6 +153,7 @@ function mmImportCsv(fileId, opts) {
       openSessions: openSessions,
       unknownMakes: Object.keys(unknownMakes),
       ignoredColumns: parsed.ignored,
+      adasL1Fixed: parsed.adasL1Fixed,
       rawCellsUsed: raw.getMaxRows() * raw.getMaxColumns()
     };
  
@@ -251,7 +252,7 @@ function mmParseOpusCsv_(file) {
  
   const sourceIndexes = MM.MASTER_HEADERS.map(h => headers.indexOf(h));
   const rows = new Map();
-  let duplicateIds = 0;
+  let duplicateIds = 0, adasL1Fixed = 0;
   for (let i = 1; i < parsed.length; i++) {
     const row = parsed[i];
     if (row.length === 1 && !String(row[0]).trim()) continue;
@@ -259,12 +260,36 @@ function mmParseOpusCsv_(file) {
       throw new Error('Wrong number of columns on CSV row ' + (i + 1));
     }
     const mapped = sourceIndexes.map(ix => ix === -1 ? '' : String(row[ix]));
+    if (mmFixAdasLevel1_(mapped)) adasL1Fixed++;
     const id = mapped[0].trim();
     if (!id) throw new Error('Missing SessionID on CSV row ' + (i + 1));
     if (rows.has(id)) duplicateIds++;
     rows.set(id, mapped);   // last occurrence wins
   }
-  return { rows: rows, sourceIndexes: sourceIndexes, duplicateIds: duplicateIds, ignored: ignored };
+  return { rows: rows, sourceIndexes: sourceIndexes, duplicateIds: duplicateIds, ignored: ignored,
+    adasL1Fixed: adasL1Fixed };
+}
+
+/**
+ * From the 12-23-26 report on, OPUS sends ADASLevel1 as "0:00" on every row, although its
+ * KPI still includes the Level 1 points. When the cell is not a whole number, ADASLevel1 is
+ * set to the number of "SVC-ADAS ... L1" services on the session (L1, L1 Euro, Add On 1 L1,
+ * Add On 2 L1). Checked against the Dec 2026 report: this matched OPUS's KPI on 115 of 116
+ * Level 1 sessions. Returns true when the cell was replaced.
+ */
+function mmFixAdasLevel1_(mapped) {
+  const c = MM.MASTER_HEADERS.indexOf('ADASLevel1');
+  const sv = MM.MASTER_HEADERS.indexOf('Services');
+  if (c === -1 || sv === -1) return false;
+  const v = String(mapped[c] == null ? '' : mapped[c]).trim();
+  if (v === '' || /^\d+$/.test(v)) return false;
+  mapped[c] = String(mmCountAdasL1_(mapped[sv]));
+  return true;
+}
+
+function mmCountAdasL1_(services) {
+  return String(services || '').split(',')
+    .filter(t => /^SVC-ADAS\b.*\bL1\b/i.test(t.trim())).length;
 }
  
 function mmCheckRawHeaders_(raw) {
@@ -283,6 +308,7 @@ function mmWriteImportLog_(log, r) {
     r.duplicateIdsInFile ? 'duplicate IDs in CSV: ' + r.duplicateIdsInFile : '',
     r.ignoredColumns && r.ignoredColumns.length ? 'columns not imported: ' + r.ignoredColumns.join('/') : '',
     r.kpiComputed ? 'KPI filled: ' + r.kpiComputed : '',
+    r.adasL1Fixed ? 'ADAS L1 from Services: ' + r.adasL1Fixed : '',
     r.kpiMismatch ? 'KPI differs from formula: ' + r.kpiMismatch : '',
     r.openSessions ? 'OPEN sessions: ' + r.openSessions : '',
     r.unknownMakes && r.unknownMakes.length ? 'unknown makes: ' + r.unknownMakes.join('/') : '',
@@ -304,6 +330,7 @@ function mmImportSummary_(r) {
     'New: ' + r.added + '   Updated: ' + r.updated + '   Unchanged: ' + r.unchanged,
     r.ignoredColumns && r.ignoredColumns.length ? 'Columns not imported (not in Raw Data): ' + r.ignoredColumns.join(', ') : '',
     r.kpiComputed ? 'KPI filled by formula: ' + r.kpiComputed : '',
+    r.adasL1Fixed ? 'ADAS L1 counted from Services (OPUS sent no number): ' + r.adasL1Fixed : '',
     r.kpiMismatch ? 'KPI differs from formula: ' + r.kpiMismatch : '',
     r.openSessions ? 'Open sessions (KPI 0.50): ' + r.openSessions : '',
     r.unknownMakes.length ? 'Makes with no weight (used 1.00): ' + r.unknownMakes.join(', ') : '',
