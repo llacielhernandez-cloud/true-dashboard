@@ -11,7 +11,7 @@ Nothing on the server changes except one new function, and the calculator reads 
 1. Make a copy of the live **MM_Index.html** first (paste it in a text file), so you can undo.
 2. Add three new files with **+ (Add a file)**, names exactly as shown, and paste in the contents from this folder:
    - Script: `MM_ListCost` -> `apps-script/MM_ListCost.gs`
-   - HTML: `MM_ListCost` -> `apps-script/MM_ListCost.html`
+   - HTML: `MM_ListCostPanel` -> `apps-script/MM_ListCostPanel.html` (Apps Script will not allow an HTML file with the same name as MM_ListCost.gs)
    - HTML: `MM_ListCostRates` -> `apps-script/MM_ListCostRates.html`
 3. In **MM_Index.html**, add this one line directly above the line `<?!= mmInclude('MM_App') ?>`:
    ```

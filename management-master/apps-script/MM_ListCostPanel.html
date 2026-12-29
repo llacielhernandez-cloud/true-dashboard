@@ -1,6 +1,6 @@
-<!-- MM_ListCost.html: the List Cost Calculator, a side panel on the Management Master website.
+<!-- MM_ListCostPanel.html: the List Cost Calculator, a side panel on the Management Master website.
      Pulled into MM_Index by mmListCostPanel() (MM_ListCost.gs), together with MM_ListCostRates.html
-     (the agreement rate table). Self-contained: it adds its own menu link, styles and logic, and
+     (the agreement rate table). Self-contained: it adds its own menu link (a "Tools" heading above "Dashboards"), styles and logic, and
      calls nothing on the server.
 
      How the cost is worked out (from the Pricing agreement workbook, tab "MAS Remote Price List"):
@@ -150,7 +150,9 @@ if (typeof module !== 'undefined') module.exports = MMLC;
   if (!nav) return;
   var sep = document.createElement('div'); sep.className = 'sep'; sep.textContent = 'Tools';
   var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'lc-nav'; btn.innerHTML = ICON_CALC + 'List Cost Calculator';
-  nav.appendChild(sep); nav.appendChild(btn);
+  // Before the "Dashboards" links when the menu has them, else at the end.
+  var before = Array.prototype.filter.call(nav.querySelectorAll('.sep'), function (x) { return /dashboards/i.test(x.textContent); })[0] || null;
+  nav.insertBefore(sep, before); nav.insertBefore(btn, before);
 
   var scrim = document.createElement('div'); scrim.className = 'lc-scrim'; scrim.hidden = true;
   var el = document.createElement('aside'); el.className = 'lc-drawer'; el.setAttribute('aria-label', 'List Cost Calculator'); el.setAttribute('aria-hidden', 'true');

@@ -1,8 +1,8 @@
-// Tests for the List Cost Calculator (MM_ListCost.html engine, MM_ListCostRates.html, MM_ListCost.gs).
+// Tests for the List Cost Calculator (MM_ListCostPanel.html engine, MM_ListCostRates.html, MM_ListCost.gs).
 // Run: node test_listcost.js [path/to/OPUS.csv]   (the CSV is optional: it prints a check against OPUS prices)
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const ratesHtml = fs.readFileSync('../apps-script/MM_ListCostRates.html', 'utf8');
-const panelHtml = fs.readFileSync('../apps-script/MM_ListCost.html', 'utf8');
+const panelHtml = fs.readFileSync('../apps-script/MM_ListCostPanel.html', 'utf8');
 const ctx = { console }; ctx.globalThis = ctx; vm.createContext(ctx);
 vm.runInContext(ratesHtml.replace(/<\/?script>/g, '').replace('window.MM_LC_RATES', 'globalThis.MM_LC_RATES'), ctx);
 const engine = panelHtml.split('<script>')[1].split('/* ---------- the panel')[0];
@@ -67,7 +67,7 @@ assert.equal(L.services('progressive')[L.matchService('progressive', L.services(
 const g = { console, HtmlService: { createHtmlOutputFromFile: f => ({ getContent: () => '<' + f + '>' }) } };
 vm.createContext(g); vm.runInContext(fs.readFileSync('../apps-script/MM_ListCost.gs', 'utf8').replace(/^const /gm, 'var '), g);
 g.mmWebViewer_ = () => ({ manager: false }); assert.equal(g.mmListCostPanel(), '');
-g.mmWebViewer_ = () => ({ manager: true }); assert.equal(g.mmListCostPanel(), '<MM_ListCostRates><MM_ListCost>');
+g.mmWebViewer_ = () => ({ manager: true }); assert.equal(g.mmListCostPanel(), '<MM_ListCostRates><MM_ListCostPanel>');
 g.mmWebViewer_ = () => { throw new Error('x'); }; g.console = { error() {} }; assert.equal(g.mmListCostPanel(), '');
 console.log('list cost tests pass (' + n + ' agreement prices checked)');
 

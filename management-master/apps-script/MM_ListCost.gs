@@ -3,7 +3,7 @@
  *
  * MM_Index.html pulls it in with one line, just above the MM_App include:
  *     <?!= mmListCostPanel() ?>
- * The panel (MM_ListCost.html) adds its own "List Cost Calculator" link at the bottom of the
+ * The panel (MM_ListCostPanel.html) adds its own "List Cost Calculator" link at the bottom of the
  * side menu. The rate table (MM_ListCostRates.html) is built from the Pricing agreement workbook
  * by management-master/list-cost/build_rates.py.
  *
@@ -20,7 +20,7 @@ function mmListCostPanel() {
   try {
     if (MM_LISTCOST.MANAGERS_ONLY && !mmWebViewer_().manager) return '';
     return HtmlService.createHtmlOutputFromFile('MM_ListCostRates').getContent() +
-           HtmlService.createHtmlOutputFromFile('MM_ListCost').getContent();
+           HtmlService.createHtmlOutputFromFile('MM_ListCostPanel').getContent();
   } catch (e) {
     // Never break the website over the calculator.
     console.error('mmListCostPanel: ' + (e && e.stack || e));
