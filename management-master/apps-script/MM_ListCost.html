@@ -1,0 +1,284 @@
+<!-- MM_ListCost.html: the List Cost Calculator, a side panel on the Management Master website.
+     Pulled into MM_Index by mmListCostPanel() (MM_ListCost.gs), together with MM_ListCostRates.html
+     (the agreement rate table). Self-contained: it adds its own menu link, styles and logic, and
+     calls nothing on the server.
+
+     How the cost is worked out (from the Pricing agreement workbook, tab "MAS Remote Price List"):
+       cost of a service = list price x (agreement wholesale / agreement retail) for that service
+       -> entering the agreement's own list price gives exactly the agreement's wholesale price.
+       OEM license fees are passed through: added to both list and cost, with no discount
+       (the same way OPUS builds Invoice List Price and Invoice Cost Price).
+     Which agreement applies:
+       insurers with their own agreement use it; Progressive uses its pilot pricing only in the
+       pilot states (MI, IA, GA, CO) and Standard pricing everywhere else; every other insurer
+       uses Standard pricing (the "Standard - Gerber" column, which matches what OPUS charges). -->
+<style>
+  .lc-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 60; width: min(460px, 100vw); display: flex; flex-direction: column;
+    background: var(--panel-solid, #1c1c1f); border-left: 1px solid var(--line, #2a2a2e); box-shadow: -16px 0 40px rgba(0, 0, 0, .45);
+    transform: translateX(105%); transition: transform .28s var(--ease-out, ease); }
+  .lc-drawer.open { transform: none; }
+  .lc-scrim { position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, .45); }
+  .lc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line, #2a2a2e); }
+  .lc-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink-1, #f4f4f5); }
+  .lc-head p { margin: 2px 0 0; font-size: 12px; color: var(--muted, #a1a1aa); }
+  .lc-x { flex: none; width: 32px; height: 32px; border-radius: 8px; border: 0; background: none; color: var(--muted, #a1a1aa); cursor: pointer; display: grid; place-items: center; }
+  .lc-x:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+  .lc-x svg { width: 18px; height: 18px; }
+  .lc-body { flex: 1; overflow-y: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+  .lc-row2 { display: grid; grid-template-columns: 1fr 120px; gap: 10px; }
+  .lc-agree { border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.45; border: 1px solid var(--line, #2a2a2e); background: rgba(255, 255, 255, .03); color: var(--ink-2, #e4e4e7); }
+  .lc-agree b { color: #fff; }
+  .lc-agree.pilot { border-color: rgba(52, 211, 153, .35); background: rgba(52, 211, 153, .07); }
+  .lc-agree.warn { border-color: var(--amber-line, rgba(251, 191, 36, .3)); background: var(--amber-bg, rgba(251, 191, 36, .05)); color: var(--amber-ink, #fef3c7); }
+  .lc-agree ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted, #a1a1aa); }
+  .lc-sect { font-size: 10.5px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: rgba(255, 255, 255, .45); margin-bottom: -6px; }
+  .lc-line { border: 1px solid var(--line, #2a2a2e); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--bg, #161618); }
+  .lc-line .top { display: flex; gap: 8px; align-items: center; }
+  .lc-line select { flex: 1; }
+  .lc-line .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
+  .lc-money { position: relative; }
+  .lc-money span { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted, #a1a1aa); font-size: 14px; pointer-events: none; }
+  .lc-money .input { width: 100%; box-sizing: border-box; padding-left: 22px; }
+  .lc-out { height: 36px; display: flex; flex-direction: column; justify-content: center; }
+  .lc-out b { font-size: 16px; font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; }
+  .lc-out small { font-size: 11.5px; color: var(--muted, #a1a1aa); }
+  .lc-line .msg { font-size: 12px; color: var(--amber-ink-2, #fde68a); }
+  .lc-line .msg.dim { color: var(--muted, #a1a1aa); }
+  .lc-line.off { opacity: .8; border-style: dashed; }
+  .lc-add { align-self: flex-start; }
+  .lc-tot { border: 1px solid var(--line, #2a2a2e); border-radius: 12px; overflow: hidden; }
+  .lc-tot div { display: flex; justify-content: space-between; padding: 8px 14px; font-size: 13.5px; font-variant-numeric: tabular-nums; border-top: 1px solid var(--line, #2a2a2e); }
+  .lc-tot div:first-child { border-top: 0; }
+  .lc-tot .big { background: rgba(255, 255, 255, .04); font-size: 16px; font-weight: 600; color: #fff; }
+  .lc-tot .big b { color: var(--yes, #34d399); }
+  .lc-foot { font-size: 11.5px; color: var(--dim, #71717a); line-height: 1.5; }
+  .nav button.lc-nav { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 14px; text-align: left; color: var(--ink-3, #d4d4d8); background: none; cursor: pointer; }
+  .nav button.lc-nav:hover, .nav button.lc-nav.on { background: rgba(255, 255, 255, .08); color: #fff; }
+  .nav button.lc-nav svg { width: 16px; height: 16px; flex: none; }
+</style>
+
+<script>
+/* ---------- calculation engine (no page code here, so tests can run it in Node) ---------- */
+var MMLC = (function () {
+  var R = (typeof window !== 'undefined' && window.MM_LC_RATES) || (typeof globalThis !== 'undefined' && globalThis.MM_LC_RATES);
+
+  // OPUS "InsuranceProvider" values -> agreement. Anything not listed uses Standard pricing.
+  var INSURERS = [
+    ['State Farm', 'statefarm'], ['GEICO', 'geico'], ['Progressive', 'progressive'], ['Allstate', 'allstate'],
+    ['American Family Auto Insurance', 'amfam'], ['Farmers', 'farmers'], ['Travelers', 'travelers'], ['Erie', 'erie'],
+    ['Alfa', 'alfa'], ['Enterprise', 'enterprise'], ['CSAA', 'csaa']
+  ];
+  var ALIASES = { geico: 'geico', 'state farm': 'statefarm', 'american family': 'amfam', 'american family auto insurance': 'amfam', amfam: 'amfam',
+    allstate: 'allstate', travelers: 'travelers', farmers: 'farmers', erie: 'erie', alfa: 'alfa', progressive: 'progressive', enterprise: 'enterprise', csaa: 'csaa' };
+  var STATES = ['AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'];
+  var STATE_NAMES = { MI: 'Michigan', IA: 'Iowa', GA: 'Georgia', CO: 'Colorado' };
+
+  function round2(x) { return Math.round((x + 1e-9) * 100) / 100; }
+  function isPilotState(state) { return R.pilotStates.indexOf(String(state || '').trim().toUpperCase()) >= 0; }
+
+  /** Which agreement applies to an insurer (OPUS name) in a state. Returns { key, label, reason, pilot, needState }. */
+  function agreementFor(insurer, state) {
+    var raw = String(insurer || '').trim();
+    if (raw.indexOf('agreement:') === 0) { var k = raw.slice(10); return { key: k, label: R.agreements[k].label, reason: 'Chosen directly.' }; }
+    var key = ALIASES[raw.toLowerCase()] || 'standard';
+    if (key === 'progressive') {
+      var st = String(state || '').trim().toUpperCase();
+      var list = R.pilotStates.map(function (s) { return STATE_NAMES[s] || s; }).join(', ');
+      if (!st) return { key: 'standard', label: R.agreements.standard.label, needState: true,
+        reason: 'Progressive pilot pricing only applies in ' + list + '. Pick the state; Standard pricing is shown until then.' };
+      if (isPilotState(st)) return { key: 'progressive', label: R.agreements.progressive.label, pilot: true,
+        reason: (STATE_NAMES[st] || st) + ' is a Progressive pilot state, so the pilot agreement applies.' };
+      return { key: 'standard', label: R.agreements.standard.label,
+        reason: st + ' is not a Progressive pilot state (' + list + '), so Standard pricing applies.' };
+    }
+    if (key === 'standard') return { key: key, label: R.agreements.standard.label,
+      reason: raw ? raw + ' has no separate agreement, so Standard pricing applies.' : 'Standard pricing.' };
+    return { key: key, label: R.agreements[key].label, reason: 'Uses the ' + R.agreements[key].label + ' agreement.' };
+  }
+
+  function services(key) { return R.agreements[key].services; }
+
+  /** Finds the same service in another agreement (by SKU and name), or -1. */
+  function matchService(key, svc) {
+    var list = services(key);
+    for (var i = 0; i < list.length; i++) if (list[i].sku === svc.sku && list[i].name === svc.name) return i;
+    for (var j = 0; j < list.length; j++) if (list[j].name === svc.name) return j;
+    return -1;
+  }
+
+  /** Cost of one service: list x (wholesale / retail). Not covered -> null. */
+  function lineCost(svc, list) {
+    if (!svc || svc.covered === false) return { covered: false, cost: null };
+    var lp = Number(list);
+    if (!isFinite(lp) || lp < 0) return { covered: true, cost: null, ratio: null };
+    var ratio = svc.retail > 0 ? svc.wholesale / svc.retail : 0;
+    return { covered: true, ratio: ratio, discount: svc.retail > 0 ? 1 - ratio : null, cost: round2(lp * ratio) };
+  }
+
+  /** calc({ key, lines: [{ svc: index, list }], oe }) -> totals. */
+  function calc(o) {
+    var list = services(o.key), tl = 0, tc = 0, skipped = 0;
+    var lines = (o.lines || []).map(function (ln) {
+      var svc = list[ln.svc], r = lineCost(svc, ln.list);
+      if (r.covered && r.cost != null) { tl += Number(ln.list); tc += r.cost; } else if (!r.covered) skipped++;
+      r.service = svc; return r;
+    });
+    var oe = Math.max(0, Number(o.oe) || 0);
+    return { lines: lines, servicesList: round2(tl), servicesCost: round2(tc), oe: round2(oe),
+      totalList: round2(tl + oe), totalCost: round2(tc + oe), skipped: skipped };
+  }
+
+  return { rates: R, INSURERS: INSURERS, STATES: STATES, agreementFor: agreementFor, isPilotState: isPilotState,
+    services: services, matchService: matchService, lineCost: lineCost, calc: calc, round2: round2 };
+})();
+if (typeof module !== 'undefined') module.exports = MMLC;
+
+/* ---------- the panel ---------- */
+(function () {
+  if (typeof document === 'undefined' || !MMLC.rates) return;
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var usd = function (v) { return v == null || isNaN(v) ? '–' : '$' + Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  var ICON_CALC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h4"/></svg>';
+  var ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
+  var S = { insurer: 'State Farm', state: '', key: 'statefarm', lines: [], oe: '' };
+  try { var sv = JSON.parse(localStorage.getItem('mmweb.listcost') || 'null'); if (sv) { S.insurer = sv.insurer || S.insurer; S.state = sv.state || ''; } } catch (e) {}
+  function save() { try { localStorage.setItem('mmweb.listcost', JSON.stringify({ insurer: S.insurer, state: S.state })); } catch (e) {} }
+
+  // Menu link at the end of the side panel menu.
+  var nav = document.querySelector('.side .nav');
+  if (!nav) return;
+  var sep = document.createElement('div'); sep.className = 'sep'; sep.textContent = 'Tools';
+  var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'lc-nav'; btn.innerHTML = ICON_CALC + 'List Cost Calculator';
+  nav.appendChild(sep); nav.appendChild(btn);
+
+  var scrim = document.createElement('div'); scrim.className = 'lc-scrim'; scrim.hidden = true;
+  var el = document.createElement('aside'); el.className = 'lc-drawer'; el.setAttribute('aria-label', 'List Cost Calculator'); el.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(scrim); document.body.appendChild(el);
+
+  function insurerOptions() {
+    var o = MMLC.INSURERS.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (S.insurer === x[0] ? ' selected' : '') + '>' + esc(x[0] === 'American Family Auto Insurance' ? 'American Family' : x[0]) + '</option>'; }).join('');
+    o += '<option value="Other"' + (S.insurer === 'Other' ? ' selected' : '') + '>Any other insurer (USAA, Liberty Mutual…)</option>';
+    o += '<optgroup label="Pick an agreement directly">' + [['standard', 'Standard (Gerber)'], ['thirdparty', 'Third Party Standard'], ['glassamerica', 'Glass America']].map(function (a) {
+      var v = 'agreement:' + a[0]; return '<option value="' + v + '"' + (S.insurer === v ? ' selected' : '') + '>' + a[1] + '</option>';
+    }).join('') + '</optgroup>';
+    return o;
+  }
+  function stateOptions() {
+    return '<option value="">State…</option>' + MMLC.STATES.map(function (s) {
+      return '<option value="' + s + '"' + (S.state === s ? ' selected' : '') + '>' + s + (MMLC.isPilotState(s) ? ' (pilot)' : '') + '</option>';
+    }).join('');
+  }
+  function svcLabel(s) { return s.name + (s.sku && s.sku.indexOf('GA-') !== 0 && /Domestic|European/.test(s.sku) ? ' – ' + s.sku.replace(/^SVC-OE /, '') : ''); }
+  function serviceOptions(sel) {
+    return MMLC.services(S.key).map(function (s, i) {
+      return '<option value="' + i + '"' + (i === sel ? ' selected' : '') + '>' + esc(svcLabel(s)) + (s.covered === false ? ' (not in agreement)' : '') + '</option>';
+    }).join('');
+  }
+  function firstCovered() { var l = MMLC.services(S.key); for (var i = 0; i < l.length; i++) if (l[i].covered !== false && l[i].retail > 0) return i; return 0; }
+  function addLine(i) {
+    var idx = i == null ? firstCovered() : i, s = MMLC.services(S.key)[idx];
+    S.lines.push({ svc: idx, list: s && s.covered !== false ? String(s.retail) : '', edited: false });
+  }
+  /** Agreement changed: keep each line's service where the new agreement has it, and move untouched list prices to the new agreement's. */
+  function setAgreement(key) {
+    if (key === S.key) return;
+    var old = MMLC.services(S.key);
+    S.lines = S.lines.map(function (ln) {
+      var m = MMLC.matchService(key, old[ln.svc] || {}); if (m < 0) m = 0;
+      var s = MMLC.services(key)[m];
+      return { svc: m, list: ln.edited ? ln.list : (s.covered !== false ? String(s.retail) : ''), edited: ln.edited };
+    });
+    S.key = key;
+  }
+
+  function render() {
+    var a = MMLC.agreementFor(S.insurer, S.state);
+    setAgreement(a.key);
+    if (!S.lines.length) addLine();
+    var agr = MMLC.rates.agreements[S.key];
+    var showState = S.insurer === 'Progressive';
+    var r = MMLC.calc({ key: S.key, lines: S.lines, oe: S.oe });
+    var notes = (agr.notes || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('');
+    el.innerHTML =
+      '<div class="lc-head"><div><h2>List Cost Calculator</h2><p>Cost under the pricing agreement for a list price.</p></div>' +
+        '<button type="button" class="lc-x" data-lc="close" aria-label="Close">' + ICON_X + '</button></div>' +
+      '<div class="lc-body">' +
+        '<div class="' + (showState ? 'lc-row2' : '') + '">' +
+          '<label class="field">Insurance company<select class="input" data-lc="insurer">' + insurerOptions() + '</select></label>' +
+          (showState ? '<label class="field">Shop state<select class="input" data-lc="state">' + stateOptions() + '</select></label>' : '') +
+        '</div>' +
+        '<div class="lc-agree' + (a.pilot ? ' pilot' : a.needState ? ' warn' : '') + '">Agreement: <b>' + esc(agr.label) + '</b><br>' + esc(a.reason) + (notes ? '<ul>' + notes + '</ul>' : '') + '</div>' +
+        '<div class="lc-sect">Services</div>' +
+        S.lines.map(function (ln, i) {
+          var x = r.lines[i], s = x.service || {};
+          var sub = !x.covered ? '<div class="msg">Not in the ' + esc(agr.label) + ' agreement, so it is left out of the total.</div>'
+            : (s.note ? '<div class="msg dim">' + esc(s.note) + '</div>' : '') +
+              (ln.edited && Number(ln.list) !== s.retail ? '<div class="msg dim">Agreement list price is ' + usd(s.retail) + ' (cost ' + usd(s.wholesale) + ').</div>' : '');
+          return '<div class="lc-line' + (x.covered ? '' : ' off') + '" data-i="' + i + '">' +
+            '<div class="top"><select class="input" data-lc="svc" aria-label="Service">' + serviceOptions(ln.svc) + '</select>' +
+              (S.lines.length > 1 ? '<button type="button" class="lc-x" data-lc="remove" aria-label="Remove this service">' + ICON_X + '</button>' : '') + '</div>' +
+            '<div class="nums"><label class="field">List price<div class="lc-money"><span>$</span><input class="input" data-lc="list" inputmode="decimal" value="' + esc(ln.list) + '"' + (x.covered ? '' : ' disabled') + '></div></label>' +
+              '<div class="field">Cost<div class="lc-out"><b>' + (x.covered ? usd(x.cost) : '–') + '</b>' + (x.covered && x.discount != null ? '<small>' + Math.round(x.discount * 1000) / 10 + '% off list</small>' : '') + '</div></div></div>' +
+            sub + '</div>';
+        }).join('') +
+        '<button type="button" class="btn lc-add" data-lc="add">+ Add a service</button>' +
+        '<label class="field">OEM license fee (passed through, no discount)<div class="lc-money"><span>$</span><input class="input" data-lc="oe" inputmode="decimal" placeholder="0.00" value="' + esc(S.oe) + '"></div></label>' +
+        '<div class="lc-tot">' +
+          '<div><span>Services list</span><span>' + usd(r.servicesList) + '</span></div>' +
+          '<div><span>Services cost</span><span>' + usd(r.servicesCost) + '</span></div>' +
+          '<div><span>OEM license fee</span><span>' + usd(r.oe) + '</span></div>' +
+          '<div><span>Total list price</span><span>' + usd(r.totalList) + '</span></div>' +
+          '<div class="big"><span>Total cost</span><b>' + usd(r.totalCost) + '</b></div>' +
+        '</div>' +
+        '<div class="lc-foot">Cost = list price × the agreement’s wholesale ÷ retail for that service, so the agreement’s own list price gives its exact wholesale price. ' +
+          'Insurers without their own agreement use Standard pricing. Progressive pilot pricing applies only in ' + MMLC.rates.pilotStates.join(', ') + '. ' + esc(MMLC.rates.oeLicenseNote) + '</div>' +
+      '</div>';
+  }
+  /** Updates the numbers in place while typing, so the cursor stays in the box. */
+  function refreshNumbers() {
+    var r = MMLC.calc({ key: S.key, lines: S.lines, oe: S.oe });
+    Array.prototype.forEach.call(el.querySelectorAll('.lc-line'), function (row, i) {
+      var x = r.lines[i]; if (!x || !x.covered) return;
+      row.querySelector('.lc-out b').textContent = usd(x.cost);
+    });
+    var tot = el.querySelectorAll('.lc-tot div span:last-child, .lc-tot div b');
+    var vals = [r.servicesList, r.servicesCost, r.oe, r.totalList, r.totalCost];
+    Array.prototype.forEach.call(tot, function (t, i) { t.textContent = usd(vals[i]); });
+  }
+
+  function open() {
+    render(); el.classList.add('open'); el.setAttribute('aria-hidden', 'false'); scrim.hidden = false; btn.classList.add('on');
+    var side = document.getElementById('side'), sc = document.getElementById('scrim');
+    if (side) side.classList.remove('open'); if (sc) sc.hidden = true;   // phone menu
+    setTimeout(function () { var f = el.querySelector('[data-lc="list"]:not([disabled])'); if (f) f.focus(); }, 50);
+  }
+  function close() { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); scrim.hidden = true; btn.classList.remove('on'); btn.focus(); }
+
+  btn.addEventListener('click', open);
+  scrim.addEventListener('click', close);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && el.classList.contains('open')) close(); });
+  el.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-lc]'); if (!t) return;
+    var act = t.getAttribute('data-lc');
+    if (act === 'close') close();
+    else if (act === 'add') { addLine(); render(); }
+    else if (act === 'remove') { S.lines.splice(Number(t.closest('.lc-line').getAttribute('data-i')), 1); render(); }
+  });
+  el.addEventListener('change', function (e) {
+    var t = e.target, act = t.getAttribute('data-lc');
+    if (act === 'insurer') { S.insurer = t.value; save(); render(); }
+    else if (act === 'state') { S.state = t.value; save(); render(); }
+    else if (act === 'svc') {
+      var ln = S.lines[Number(t.closest('.lc-line').getAttribute('data-i'))], s = MMLC.services(S.key)[Number(t.value)];
+      ln.svc = Number(t.value); ln.list = s.covered !== false ? String(s.retail) : ''; ln.edited = false; render();
+    }
+    else if (act === 'list' || act === 'oe') render();   // re-draw notes once the box is left
+  });
+  el.addEventListener('input', function (e) {
+    var t = e.target, act = t.getAttribute('data-lc'), v = t.value.replace(/[^0-9.]/g, '');
+    if (act === 'list') { var ln = S.lines[Number(t.closest('.lc-line').getAttribute('data-i'))]; ln.list = v; ln.edited = true; refreshNumbers(); }
+    else if (act === 'oe') { S.oe = v; refreshNumbers(); }
+  });
+})();
+</script>
