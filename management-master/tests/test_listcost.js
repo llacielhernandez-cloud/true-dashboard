@@ -66,9 +66,10 @@ assert.equal(L.services('progressive')[L.matchService('progressive', L.services(
 // 7. Server include: managers only by default
 const g = { console, HtmlService: { createHtmlOutputFromFile: f => ({ getContent: () => '<' + f + '>' }) } };
 vm.createContext(g); vm.runInContext(fs.readFileSync('../apps-script/MM_ListCost.gs', 'utf8').replace(/^const /gm, 'var '), g);
-g.mmWebViewer_ = () => ({ manager: false }); assert.equal(g.mmListCostPanel(), '');
+g.mmWebViewer_ = () => ({ manager: false }); assert.equal(g.mmListCostPanel(), '<MM_ListCostRates><MM_ListCostPanel>');   // everyone (MANAGERS_ONLY false)
+g.MM_LISTCOST.MANAGERS_ONLY = true; assert.equal(g.mmListCostPanel(), ''); g.MM_LISTCOST.MANAGERS_ONLY = false;
 g.mmWebViewer_ = () => ({ manager: true }); assert.equal(g.mmListCostPanel(), '<MM_ListCostRates><MM_ListCostPanel>');
-g.mmWebViewer_ = () => { throw new Error('x'); }; g.console = { error() {} }; assert.equal(g.mmListCostPanel(), '');
+g.MM_LISTCOST.MANAGERS_ONLY = true; g.mmWebViewer_ = () => { throw new Error('x'); }; g.console = { error() {} }; assert.equal(g.mmListCostPanel(), '');
 console.log('list cost tests pass (' + n + ' agreement prices checked)');
 
 // Optional: compare with what OPUS charged, per service line

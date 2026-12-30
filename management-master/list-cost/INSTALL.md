@@ -25,9 +25,9 @@ Nothing on the server changes except one new function, and the calculator reads 
 Remove the line from step 3 and deploy a new version. The three files can stay or be deleted.
 
 ## Who sees it
-Managers only by default: the deploying account and the emails in `MM_WEB_MANAGERS`
+Everyone who can open the site (the person chose this on 30 Dec 2026). It used to be managers only: the deploying account and the emails in `MM_WEB_MANAGERS`
 (the same people who see revenue). For anyone else the panel is not sent to their browser at all.
-To show it to everyone, set `MANAGERS_ONLY: false` in `MM_ListCost.gs` and deploy a new version.
+To limit it to managers again, set `MANAGERS_ONLY: true` in `MM_ListCost.gs` and deploy a new version.
 
 ## How it calculates
 - Cost of a service = list price x (agreement wholesale / agreement retail) for that service.

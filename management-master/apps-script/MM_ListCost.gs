@@ -7,12 +7,12 @@
  * side menu. The rate table (MM_ListCostRates.html) is built from the Pricing agreement workbook
  * by management-master/list-cost/build_rates.py.
  *
- * Who sees it: managers only by default (the same people who see revenue: the deploying
+ * Who sees it: everyone who can open the site (person's choice, 30 Dec 2026). It was managers only by default (the same people who see revenue: the deploying
  * account plus MM_WEB_MANAGERS), so agreement prices never reach other browsers.
  * Set MM_LISTCOST.MANAGERS_ONLY to false to show it to everyone who can open the site.
  */
 const MM_LISTCOST = {
-  MANAGERS_ONLY: true
+  MANAGERS_ONLY: false
 };
 
 /** Returns the panel's HTML for this viewer, or '' when they may not see it. */
